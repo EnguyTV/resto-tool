@@ -289,6 +289,25 @@ textarea{resize:vertical;min-height:80px;font-family:var(--font-body)}
 .task-tabs{display:flex;background:var(--dark-2);border:1px solid var(--line);border-radius:10px;padding:4px;margin-bottom:16px}
 .task-tabs button{flex:1;padding:10px;border-radius:7px;color:var(--cream-dim);font-size:11px;letter-spacing:.18em;text-transform:uppercase;font-weight:600;transition:all .15s}
 .task-tabs button.active{background:var(--gold);color:var(--dark)}
+.dash-card{margin:6px 0 14px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--navy)}
+.dash-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.dash-title{font-family:var(--font-display);font-size:26px;letter-spacing:.06em;text-transform:uppercase;color:var(--gold)}
+.dash-date{font-size:12px;color:var(--cream-dim);text-transform:capitalize}
+.dash-sub{font-size:12px;color:var(--cyan);letter-spacing:.08em;text-transform:uppercase;font-weight:600;margin:4px 0 8px}
+.dash-task{display:flex;align-items:center;gap:12px;padding:6px 0}
+.dash-task-title{font-size:14px}
+.dash-task.done .dash-task-title{text-decoration:line-through;opacity:.55}
+.dash-more{background:none;border:none;color:var(--cyan);font-size:12px;padding:6px 0;cursor:pointer}
+.dash-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.dash-chip{border:1px solid var(--line);background:transparent;color:var(--cream);border-radius:20px;padding:9px 14px;font-size:13px;min-height:40px;cursor:pointer}
+.dash-chip.warn{border-color:var(--danger);color:var(--danger)}
+.dash-chip.gold{border-color:var(--gold);color:var(--gold)}
+.hist-day{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;background:var(--navy)}
+.hist-head{display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px}
+.hist-row{display:flex;gap:10px;padding:5px 0;font-size:13px;align-items:baseline}
+.hist-row .hk{width:18px;flex-shrink:0;font-weight:700}
+.hist-row.ok .hk{color:#3fb57a}.hist-row.ko .hk{color:var(--danger)}
+.hist-row .hw{margin-left:auto;font-size:11px;color:var(--cream-dim);text-align:right}
 .task-row{display:flex;align-items:center;gap:12px;background:var(--navy);border:1px solid var(--line);border-radius:8px;padding:14px}
 .task-row.done{opacity:.5}
 .task-row.done .task-title{text-decoration:line-through}
@@ -527,7 +546,8 @@ textarea{resize:vertical;min-height:80px;font-family:var(--font-body)}
 
 /* Top tab (tasks/routines) */
 .toptab{display:flex;background:var(--dark-2);border:1px solid var(--line);border-radius:10px;padding:4px;margin-bottom:16px}
-.toptab button{flex:1;padding:10px;border-radius:7px;color:var(--cream-dim);font-size:11px;letter-spacing:.18em;text-transform:uppercase;font-weight:600;transition:all .15s}
+.toptab button{flex:1 1 0;min-width:0;padding:10px 4px;border-radius:7px;color:var(--cream-dim);font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:600;transition:all .15s}
+@media(max-width:380px){.toptab button{font-size:10px;letter-spacing:.03em}}
 .toptab button.active{background:var(--gold);color:var(--dark)}
 
 /* Routines */
@@ -1134,7 +1154,7 @@ async function initializeTenantFiles(tenant){
   };
   const emptyShared = {
     version: 4, schema: 'shared',
-    stock: [], prep: {}, taskDone: {}, routineChecked: {}, devices: {},
+    stock: [], prep: {}, taskDone: {}, taskLog: {}, routineChecked: {}, devices: {},
     updatedAt: Date.now()
   };
   await GitHubSync.putFile(cfg, emptyLib, null, tenant.dataFile);
@@ -1200,7 +1220,10 @@ function splitState(){
     ua: (navigator.userAgent||'').slice(0,80)
   };
   state._devices = shared.devices;
+  taskRefreshDone();
   (state.tasks||[]).forEach(t => { if(t.done) shared.taskDone[t.id] = true; });
+  state.taskLog = pruneTaskLog(state.taskLog);
+  shared.taskLog = state.taskLog;
   (state.routines||[]).forEach(r => {
     if(r.checked && Object.keys(r.checked).length){
       shared.routineChecked[r.id] = r.checked;
@@ -1296,8 +1319,9 @@ function applyLibraryFromCloud(lib){
   (state.tasks||[]).forEach(t => { if(t.done) preservedDone[t.id] = true; });
   state.tasks = (lib.tasks||[]).map(t => ({
     ...t,
-    done: !!preservedDone[t.id]
+    done: false
   }));
+  taskRefreshDone();
   // Routines: replace definitions, preserve checked state by id
   const preservedChecked = {};
   (state.routines||[]).forEach(r => { preservedChecked[r.id] = r.checked||{}; });
@@ -1404,6 +1428,65 @@ function mergeStock(localStock, remoteStock, tombstones){
   return merged;
 }
 
+/* ---------- TÂCHES : jour logique (début 5h) + mémoire ---------- */
+const TASK_DAY_START_H = 5;
+function taskDayKey(ts){
+  const d = new Date((ts||Date.now()) - TASK_DAY_START_H*3600000);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function taskDayDow(){ return new Date(Date.now() - TASK_DAY_START_H*3600000).getDay(); }
+function taskLogKey(t, day){ return (t.frequency==='once' ? 'once' : day) + '|' + t.id; }
+function taskIsDone(t){
+  const e = (state.taskLog||{})[taskLogKey(t, taskDayKey())];
+  return !!(e && e.done);
+}
+function taskSetDone(t, done){
+  if(!state.taskLog) state.taskLog = {};
+  const day = taskDayKey();
+  const now = Date.now();
+  state.taskLog[taskLogKey(t, day)] = { id:t.id, title:t.title, freq:t.frequency, day: (t.frequency==='once'?'once':day), by:getDeviceName(), at:now, done:!!done };
+  t.done = !!done; t.lastDone = done ? now : null;
+}
+function taskInToday(t){
+  if(t.frequency==='daily') return true;
+  if(t.frequency==='weekly') return t.day===taskDayDow();
+  // unique : visible tant que pas faite, et tout le reste de la journée où elle a été cochée
+  if(!taskIsDone(t)) return true;
+  const e = (state.taskLog||{})['once|'+t.id];
+  return !!(e && taskDayKey(e.at)===taskDayKey());
+}
+function mergeTaskLog(a, b){
+  const out = Object.assign({}, a||{});
+  Object.keys(b||{}).forEach(k=>{
+    if(!out[k] || (b[k].at||0) > (out[k].at||0)) out[k] = b[k];
+  });
+  return out;
+}
+function pruneTaskLog(log){
+  const limit = Date.now() - 120*86400000;
+  const out = {};
+  Object.keys(log||{}).forEach(k=>{
+    const e = log[k];
+    if(e.day==='once' || (e.at||0) > limit) out[k] = e;
+  });
+  return out;
+}
+function taskRefreshDone(){
+  if(!state.taskLog) state.taskLog = {};
+  if(!state._taskLogMigrated){
+    // Migration unique : anciennes tâches cochées -> entrées de mémoire
+    state._taskLogMigrated = true;
+    if(!state._taskLogSince) state._taskLogSince = taskDayKey();
+    (state.tasks||[]).forEach(t=>{
+      if(!t.done) return;
+      const day = taskDayKey(t.lastDone||Date.now());
+      const k = taskLogKey(t, day);
+      if(!state.taskLog[k]) state.taskLog[k] = { id:t.id, title:t.title, freq:t.frequency, day:(t.frequency==='once'?'once':day), by:'(avant mise à jour)', at:t.lastDone||Date.now(), done:true };
+    });
+  }
+  (state.tasks||[]).forEach(t=>{ t.done = taskIsDone(t); });
+}
+
 function applySharedFromCloud(sh){
   if(!sh) return;
   // Merge intelligent : ne pas écraser les modifications locales
@@ -1426,9 +1509,10 @@ function applySharedFromCloud(sh){
     }
   });
   state._devices = merged;
-  if(sh.taskDone){
-    (state.tasks||[]).forEach(t => { t.done = !!sh.taskDone[t.id]; });
+  if(sh.taskLog){
+    state.taskLog = mergeTaskLog(state.taskLog, sh.taskLog);
   }
+  taskRefreshDone();
   if(sh.routineChecked){
     (state.routines||[]).forEach(r => {
       if(sh.routineChecked[r.id]) r.checked = sh.routineChecked[r.id];
@@ -3386,11 +3470,43 @@ function renderBottomNav(active){
     </button>`).join('')}</nav>`;
 }
 
+function renderTodayCard(stock){
+  const items = filterByResto(state.tasks||[]).filter(taskInToday);
+  items.sort((a,b)=> (a.done?1:0)-(b.done?1:0));
+  const left = items.filter(t=>!t.done).length;
+  const urgent = (stock||[]).filter(s=>s.urgent && !s.neverRestock).length;
+  const toBuy = (stock||[]).filter(s=>needsRestock(s)).length;
+  const inv = !!state._inventorySession;
+  const dn = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
+  const mn = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
+  const dt = new Date(Date.now() - TASK_DAY_START_H*3600000);
+  const rows = items.slice(0,8).map(t=>`
+    <div class="dash-task ${t.done?'done':''}">
+      <button class="task-check" data-dash-task="${t.id}" aria-label="Cocher">${t.done?'✓':''}</button>
+      <span class="dash-task-title">${escHtml(t.title)}</span>
+    </div>`).join('');
+  return `
+    <div class="dash-card">
+      <div class="dash-head">
+        <div class="dash-title">Aujourd'hui</div>
+        <div class="dash-date">${dn[dt.getDay()]} ${dt.getDate()} ${mn[dt.getMonth()]}</div>
+      </div>
+      ${items.length ? `<div class="dash-sub">${left? left+' tâche'+(left>1?'s':'')+' à faire' : 'Tout est fait 🎉'}</div>${rows}${items.length>8?`<button class="dash-more" data-go="tasks">+ ${items.length-8} autre${items.length-8>1?'s':''} · voir tout</button>`:''}`
+        : `<div class="dash-sub">Aucune tâche prévue aujourd'hui</div>`}
+      <div class="dash-chips">
+        <button class="dash-chip ${urgent?'warn':''}" data-dash-stock="urgent">🚨 ${urgent} urgent${urgent>1?'s':''}</button>
+        <button class="dash-chip" data-dash-stock="tobuy">🛒 ${toBuy} à racheter</button>
+        ${inv?`<button class="dash-chip gold" data-go="inventory">📋 Reprendre l'inventaire</button>`:''}
+      </div>
+    </div>`;
+}
+
 /* ---------- HOME ---------- */
 function renderHome(){
   const recCount = filterByResto(state.recipes).length;
   const fiCount = filterByResto(state.fiches).length;
-  const taskCount = filterByResto(state.tasks).filter(t=>!t.done).length;
+  taskRefreshDone();
+  const taskCount = filterByResto(state.tasks).filter(t=>taskInToday(t) && !t.done).length;
   const ingCount = filterByResto(state.ingredients).length;
   const rouCount = filterByResto(state.routines||[]).length;
   const stock = buildStockEntries();
@@ -3435,6 +3551,7 @@ function renderHome(){
       </div>
       ${notifHtml}
       ${restoBar}
+      ${renderTodayCard(stock)}
       <div class="grid-home">
         <button class="tile gold" data-go="recipes">
           <div class="tile-ico">📖</div>
@@ -4142,11 +4259,51 @@ function renderTasks(){
         <button data-toptab="tasks" class="${tasksTopTab==='tasks'?'active':''}">Tâches</button>
         <button data-toptab="prep" class="${tasksTopTab==='prep'?'active':''}">Préparation</button>
         <button data-toptab="routines" class="${tasksTopTab==='routines'?'active':''}">Routines</button>
+        <button data-toptab="history" class="${tasksTopTab==='history'?'active':''}">Historique</button>
       </div>
-      ${tasksTopTab==='tasks' ? renderTasksContent() : tasksTopTab==='prep' ? renderPrepContent() : renderRoutinesContent()}
+      ${tasksTopTab==='tasks' ? renderTasksContent() : tasksTopTab==='prep' ? renderPrepContent() : tasksTopTab==='history' ? renderTaskHistory() : renderRoutinesContent()}
     </div>
     ${tasksTopTab==='routines' ? `<button class="fab" data-go="routine/new" aria-label="Ajouter une routine">+</button>` : ''}
   `;
+}
+
+function renderTaskHistory(){
+  taskRefreshDone();
+  const log = state.taskLog || {};
+  const since = state._taskLogSince || taskDayKey();
+  const dn = ['Dim','Lun','Mar','Mer','Jeu','Ven','Sam'];
+  const tasks = filterByResto(state.tasks||[]);
+  const todayKey = taskDayKey();
+  const out = [];
+  for(let i=0;i<14;i++){
+    const d = new Date(Date.now() - TASK_DAY_START_H*3600000 - i*86400000);
+    const key = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const dow = d.getDay();
+    const rows = [];
+    const seen = {};
+    tasks.forEach(t=>{
+      if(t.frequency==='once') return;
+      const applies = t.frequency==='daily' || (t.frequency==='weekly' && t.day===dow);
+      const e = log[key+'|'+t.id];
+      if(e && e.done){ rows.push({ok:true,title:t.title,e}); seen[t.id]=1; }
+      else if(applies && key>=since){ rows.push({ok:false,title:t.title,today:key===todayKey}); seen[t.id]=1; }
+    });
+    Object.keys(log).forEach(k=>{
+      const e = log[k];
+      if(!e.done || seen[e.id]) return;
+      if(e.day===key || (e.day==='once' && taskDayKey(e.at)===key)) rows.push({ok:true,title:e.title+(e.day==='once'?' (unique)':''),e});
+    });
+    if(!rows.length) continue;
+    const okN = rows.filter(r=>r.ok).length;
+    out.push(`<div class="hist-day">
+      <div class="hist-head"><span>${dn[dow]} ${d.getDate()}/${d.getMonth()+1}${key===todayKey?' · aujourd\'hui':''}</span><span>${okN}/${rows.length}</span></div>
+      ${rows.map(r=>r.ok
+        ? `<div class="hist-row ok"><span class="hk">✓</span><span>${escHtml(r.title)}</span><span class="hw">${escHtml(r.e.by||'?')} · ${new Date(r.e.at).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}</span></div>`
+        : `<div class="hist-row ko"><span class="hk">${r.today?'…':'✗'}</span><span>${escHtml(r.title)}</span><span class="hw">${r.today?'à faire':'pas fait'}</span></div>`).join('')}
+    </div>`);
+  }
+  return `<div class="muted" style="margin-bottom:10px;font-size:12px;line-height:1.5">Les 14 derniers jours (la journée change à 5 h). Le nom affiché est celui de l'appareil (Réglages → renommer l'appareil).</div>`
+    + (out.length ? out.join('') : `<div class="empty"><div class="empty-ico">🗒</div><p>Aucun historique pour l'instant.<br>Il se remplit dès que des tâches sont cochées.</p></div>`);
 }
 
 function renderPrepContent(){
@@ -4186,11 +4343,12 @@ function renderPrepContent(){
 }
 
 function renderTasksContent(){
-  const today = new Date().getDay();
+  taskRefreshDone();
+  const today = taskDayDow();
   const filter = tasksTab;
   const items = filterByResto(state.tasks).filter(t=>{
-    if(filter==='today') return t.frequency==='daily' || (t.frequency==='weekly' && t.day===today);
-    if(filter==='week') return t.frequency==='weekly' || t.frequency==='daily';
+    if(filter==='today') return taskInToday(t);
+    if(filter==='week') return t.frequency==='weekly' || t.frequency==='daily' || (t.frequency==='once' && !t.done);
     return true;
   });
   const dayNames = ['Dim','Lun','Mar','Mer','Jeu','Ven','Sam'];
@@ -8953,13 +9111,13 @@ function attachHandlers(){
   }));
   const uncheckAllTasksBtn = $('[data-uncheck-all-tasks]');
   if(uncheckAllTasksBtn) uncheckAllTasksBtn.addEventListener('click',async()=>{
-    (state.tasks||[]).forEach(t=>{ t.done = false; t.lastDone = null; });
-    await persist(); toast('Tâches décochées'); render();
+    (state.tasks||[]).forEach(t=>{ if(taskIsDone(t)) taskSetDone(t,false); });
+    await persistNow(); toast('Tâches décochées'); render();
   });
   $$('[data-toggle-task]').forEach(b=>b.addEventListener('click',async()=>{
     const id = b.getAttribute('data-toggle-task');
     const t = state.tasks.find(x=>x.id===id);
-    if(t){ t.done = !t.done; t.lastDone = t.done ? Date.now() : null; await persist(); render(); }
+    if(t){ taskSetDone(t, !taskIsDone(t)); await persistNow(); render(); }
   }));
   $$('[data-del-task]').forEach(b=>b.addEventListener('click',async(e)=>{
     e.stopPropagation();
@@ -8975,6 +9133,15 @@ function attachHandlers(){
     openTaskEditModal(id);
   }));
   // data-te-cancel / data-te-save handled inside openTaskEditModal dynamically
+  $$('[data-dash-task]').forEach(b=>b.addEventListener('click',async()=>{
+    const t = (state.tasks||[]).find(x=>x.id===b.getAttribute('data-dash-task'));
+    if(!t) return;
+    taskSetDone(t, !taskIsDone(t)); await persistNow(); render();
+  }));
+  $$('[data-dash-stock]').forEach(b=>b.addEventListener('click',()=>{
+    stockFilter = b.getAttribute('data-dash-stock')==='urgent' ? 'all' : 'tobuy';
+    navigate('stock');
+  }));
   const taskForm = $('#taskForm');
   if(taskForm){
     const freqSel = taskForm.querySelector('[name="frequency"]');
@@ -9010,8 +9177,8 @@ function attachHandlers(){
   }));
   const resetTasksBtn = $('[data-reset-tasks]');
   if(resetTasksBtn) resetTasksBtn.addEventListener('click',async()=>{
-    state.tasks.forEach(t=>{t.done=false;t.lastDone=null;});
-    await persist();
+    state.tasks.forEach(t=>{ if(taskIsDone(t)) taskSetDone(t,false); });
+    await persistNow();
     toast('Tâches réinitialisées');
     render();
   });
@@ -9226,8 +9393,8 @@ function attachHandlers(){
         // Map filtered indices back to state.tasks indices
         const today = new Date().getDay();
         const filtered = state.tasks.filter(t=>{
-          if(tasksTab==='today') return t.frequency==='daily' || (t.frequency==='weekly' && t.day===today);
-          if(tasksTab==='week') return t.frequency==='weekly' || t.frequency==='daily';
+          if(tasksTab==='today') return taskInToday(t);
+          if(tasksTab==='week') return t.frequency==='weekly' || t.frequency==='daily' || (t.frequency==='once' && !t.done);
           return true;
         });
         const movingTask = filtered[fromIdx];
@@ -9240,8 +9407,8 @@ function attachHandlers(){
         state.tasks.splice(realFromIdx, 1);
         // Where does it land in real list? before the task currently at filtered position toIdx (after removal)
         const newFiltered = state.tasks.filter(t=>{
-          if(tasksTab==='today') return t.frequency==='daily' || (t.frequency==='weekly' && t.day===today);
-          if(tasksTab==='week') return t.frequency==='weekly' || t.frequency==='daily';
+          if(tasksTab==='today') return taskInToday(t);
+          if(tasksTab==='week') return t.frequency==='weekly' || t.frequency==='daily' || (t.frequency==='once' && !t.done);
           return true;
         });
         let insertBeforeTask = null;
